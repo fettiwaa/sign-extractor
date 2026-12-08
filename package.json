@@ -1,0 +1,16 @@
+{
+  "name": "sign-extractor",
+  "version": "1.0.0",
+  "description": "Extract signatures from images or PDFs as transparent PNGs, with optional AI signature detection (Claude).",
+  "type": "module",
+  "bin": { "sign-extract": "./extract.js" },
+  "scripts": {
+    "start": "node server.js",
+    "extract": "node extract.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "latest",
+    "pdf-to-img": "latest",
+    "sharp": "latest"
+  }
+}

@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signature Extractor</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1f; --muted: #6b6b70;
+    --line: #e2e0da; --accent: #2f4ad0; --accent-soft: #e8ecfb; --warn: #9a5b00; --err: #b3261e;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  main { max-width: 960px; margin: 0 auto; padding: 40px 20px 80px; }
+  h1 { font-size: 26px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); margin: 0 0 28px; }
+
+  #drop {
+    border: 2px dashed #c9c6bd; border-radius: 14px; background: var(--panel);
+    padding: 52px 20px; text-align: center; cursor: pointer; transition: border-color .15s, background .15s;
+  }
+  #drop:hover, #drop:focus-visible { border-color: var(--accent); outline: none; }
+  #drop.over { border-color: var(--accent); background: var(--accent-soft); }
+  #drop svg { width: 44px; height: 44px; color: var(--accent); }
+  #drop strong { display: block; font-size: 17px; margin-top: 10px; }
+  #drop span { color: var(--muted); font-size: 14px; }
+
+  .options { display: flex; flex-wrap: wrap; gap: 18px 28px; align-items: center; margin: 18px 2px 30px; font-size: 14px; }
+  .options label { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); }
+  .options select, .options input[type=color] { font: inherit; }
+  .options input[type=range] { width: 120px; }
+  .opt-val { min-width: 34px; color: var(--ink); font-variant-numeric: tabular-nums; }
+  button {
+    font: inherit; font-size: 14px; border-radius: 8px; padding: 7px 14px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+  }
+  button:hover { border-color: #b9b6ad; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover { filter: brightness(1.08); }
+  .toolbar { display: none; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+  .toolbar.show { display: flex; }
+  .toolbar .actions { display: flex; gap: 8px; }
+
+  .file { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; margin-bottom: 14px; }
+  .file-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+  .file-name { font-weight: 600; word-break: break-all; }
+  .status { font-size: 13px; color: var(--muted); white-space: nowrap; }
+  .status.err { color: var(--err); }
+  .spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid #c9c6bd; border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .logs { margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; color: var(--warn); }
+
+  .sigs { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; margin-top: 14px; }
+  .sig { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .preview {
+    height: 160px; display: flex; align-items: center; justify-content: center; padding: 12px;
+    background-color: #fff;
+    background-image: linear-gradient(45deg, #eee 25%, transparent 25%), linear-gradient(-45deg, #eee 25%, transparent 25%),
+                      linear-gradient(45deg, transparent 75%, #eee 75%), linear-gradient(-45deg, transparent 75%, #eee 75%);
+    background-size: 16px 16px; background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  }
+  .preview.dark { background-color: #2b2b2e; background-image: none; }
+  .preview img { max-width: 100%; max-height: 100%; }
+  .sig-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); font-size: 13px; }
+  .sig-foot .n { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sig-foot .btns { display: flex; gap: 6px; flex-shrink: 0; }
+  .sig-foot button { padding: 4px 10px; font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Signature Extractor</h1>
+  <p class="sub">Drop a photo, scan or PDF. Each signature comes back as a PNG with a transparent background.</p>
+
+  <div id="drop" tabindex="0" role="button" aria-label="Choose files or drop them here">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+    </svg>
+    <strong>Drag &amp; drop files here</strong>
+    <span>or click to browse · JPG, PNG, WebP, TIFF, PDF</span>
+    <input id="picker" type="file" multiple accept="image/*,.pdf,application/pdf" hidden>
+  </div>
+
+  <div class="options">
+    <label><input type="checkbox" id="ai" checked> Find signatures with AI</label>
+    <label>Ink colour
+      <select id="colorMode">
+        <option value="original">Original</option>
+        <option value="#000000">Black</option>
+        <option value="#1a3aa8">Blue</option>
+        <option value="custom">Custom…</option>
+      </select>
+      <input type="color" id="customColor" value="#1a3aa8" hidden>
+    </label>
+    <label>Ink cut-off
+      <input type="range" id="threshold" min="0" max="200" value="0">
+      <span class="opt-val" id="thresholdVal">Auto</span>
+    </label>
+    <label>Margin
+      <input type="range" id="padding" min="0" max="60" value="10">
+      <span class="opt-val" id="paddingVal">10px</span>
+    </label>
+  </div>
+
+  <div class="toolbar" id="toolbar">
+    <span class="status" id="summary"></span>
+    <div class="actions">
+      <button id="rerun" title="Process every file again with the current settings">Re-run with settings</button>
+      <button id="clear">Clear</button>
+      <button id="downloadAll" class="primary">Download all</button>
+    </div>
+  </div>
+
+  <div id="list"></div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const drop = $("drop"), picker = $("picker"), list = $("list");
+const files = []; // { file, el, results }
+let queue = Promise.resolve();
+
+// ---- options ----
+$("colorMode").onchange = () => ($("customColor").hidden = $("colorMode").value !== "custom");
+$("threshold").oninput = () => ($("thresholdVal").textContent = $("threshold").value === "0" ? "Auto" : $("threshold").value);
+$("padding").oninput = () => ($("paddingVal").textContent = $("padding").value + "px");
+
+function currentOptions() {
+  const mode = $("colorMode").value;
+  const p = new URLSearchParams({
+    ai: $("ai").checked ? "1" : "0",
+    color: mode === "custom" ? $("customColor").value : mode,
+    padding: $("padding").value,
+  });
+  if ($("threshold").value !== "0") p.set("threshold", $("threshold").value);
+  return p;
+}
+
+// ---- drop zone ----
+drop.onclick = () => picker.click();
+drop.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); picker.click(); } };
+picker.onchange = () => { addFiles(picker.files); picker.value = ""; };
+["dragenter", "dragover"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", (e) => addFiles(e.dataTransfer.files));
+// Dropping anywhere else on the page shouldn't open the file in the browser.
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => { e.preventDefault(); if (!drop.contains(e.target)) addFiles(e.dataTransfer.files); });
+
+function addFiles(fileList) {
+  for (const file of fileList) {
+    const entry = { file, el: document.createElement("section"), results: [] };
+    entry.el.className = "file";
+    list.prepend(entry.el);
+    files.push(entry);
+    enqueue(entry);
+  }
+  $("toolbar").classList.add("show");
+}
+
+function enqueue(entry) {
+  renderPending(entry);
+  queue = queue.then(() => processFile(entry));
+}
+
+// ---- processing ----
+async function processFile(entry) {
+  renderWorking(entry);
+  try {
+    const res = await fetch("/api/extract?" + currentOptions(), {
+      method: "POST",
+      headers: { "X-Filename": encodeURIComponent(entry.file.name) },
+      body: entry.file,
+    });
+    const data = await res.json().catch(() => ({ error: `Server error (${res.status})` }));
+    if (!res.ok) throw new Error(data.error || `Server error (${res.status})`);
+    entry.results = data.results;
+    renderDone(entry, data.logs);
+  } catch (err) {
+    entry.results = [];
+    renderError(entry, err.message === "Failed to fetch" ? "Can't reach the server. Is server.js still running?" : err.message);
+  }
+  updateSummary();
+}
+
+// ---- rendering ----
+function head(entry, statusHtml, cls = "") {
+  entry.el.innerHTML = `<div class="file-head"><span class="file-name"></span><span class="status ${cls}">${statusHtml}</span></div>`;
+  entry.el.querySelector(".file-name").textContent = entry.file.name;
+}
+const renderPending = (e) => head(e, "Waiting…");
+const renderWorking = (e) => head(e, `<span class="spinner"></span>Extracting…`);
+function renderError(e, msg) { head(e, "", "err"); e.el.querySelector(".status").textContent = msg; }
+
+function renderDone(entry, logs) {
+  const n = entry.results.length;
+  head(entry, n ? `${n} signature${n > 1 ? "s" : ""}` : "No signature found");
+  if (logs.length) {
+    const ul = document.createElement("ul");
+    ul.className = "logs";
+    for (const l of logs) { const li = document.createElement("li"); li.textContent = l.message; ul.append(li); }
+    entry.el.append(ul);
+  }
+  if (!n) return;
+  const grid = document.createElement("div");
+  grid.className = "sigs";
+  for (const r of entry.results) {
+    const card = document.createElement("div");
+    card.className = "sig";
+    card.innerHTML = `
+      <div class="preview"><img alt="Extracted signature"></div>
+      <div class="sig-foot"><span class="n"></span>
+        <span class="btns"><button class="bg" title="Toggle preview background">Dark bg</button><button class="dl primary">Download</button></span>
+      </div>`;
+    card.querySelector("img").src = r.dataUrl;
+    card.querySelector(".n").textContent = r.name;
+    card.querySelector(".n").title = r.name;
+    card.querySelector(".dl").onclick = () => download(r);
+    card.querySelector(".bg").onclick = (ev) => {
+      const dark = card.querySelector(".preview").classList.toggle("dark");
+      ev.target.textContent = dark ? "Light bg" : "Dark bg";
+    };
+    grid.append(card);
+  }
+  entry.el.append(grid);
+}
+
+function updateSummary() {
+  const total = files.reduce((s, f) => s + f.results.length, 0);
+  $("summary").textContent = `${total} signature${total === 1 ? "" : "s"} from ${files.length} file${files.length === 1 ? "" : "s"}`;
+  $("downloadAll").disabled = !total;
+}
+
+function download({ name, dataUrl }) {
+  const a = document.createElement("a");
+  a.href = dataUrl;
+  a.download = name;
+  a.click();
+}
+
+$("downloadAll").onclick = async () => {
+  for (const f of files) for (const r of f.results) { download(r); await new Promise((ok) => setTimeout(ok, 250)); }
+};
+$("rerun").onclick = () => files.forEach(enqueue);
+$("clear").onclick = () => { files.length = 0; list.innerHTML = ""; $("toolbar").classList.remove("show"); };
+</script>
+</body>
+</html>
