@@ -11,6 +11,7 @@
 //   --threshold <0-255>    Force the ink/background cut-off (default: automatic)
 //   --padding <px>         Transparent margin around the result (default: 10)
 //   --min-speck <px>       Remove dots smaller than this many pixels (default: auto)
+//   --max-pages <n>        Refuse PDFs with more pages than this (default: 20)
 //
 // AI detection uses Claude (claude-opus-5-5) to locate each signature on a
 // page, so a full document can be given. It needs credentials:
@@ -29,10 +30,38 @@ const MODEL = "claude-opus-5-5";
 const MAX_EDGE = 2576;
 const MAX_TOKENS_VISUAL = 4784;
 
+// ------------------------------------------------------------ options ----
+
+export const DEFAULTS = { ai: true, color: "original", threshold: null, padding: 10, minSpeck: null, maxPages: 20 };
+
+// An error caused by the caller's input; the web server answers it with HTTP 400.
+function inputError(message) {
+  return Object.assign(new Error(message), { status: 400 });
+}
+
+// Checks every option and returns them normalised. Throws inputError on bad values.
+export function validateOptions(o) {
+  const int = (name, v, min, max) => {
+    if (v === null || v === undefined || v === "") return null;
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < min || n > max) throw inputError(`${name} must be a whole number from ${min} to ${max}, got "${v}"`);
+    return n;
+  };
+  if (o.color !== "original") parseHex(o.color);
+  return {
+    ...o,
+    ai: Boolean(o.ai),
+    threshold: int("threshold", o.threshold, 0, 255),
+    padding: int("padding", o.padding, 0, 200) ?? DEFAULTS.padding,
+    minSpeck: int("min-speck", o.minSpeck, 0, 100000),
+    maxPages: int("max-pages", o.maxPages, 1, 1000) ?? DEFAULTS.maxPages,
+  };
+}
+
 // ---------------------------------------------------------------- CLI ----
 
 function parseArgs(argv) {
-  const opts = { inputs: [], out: "output", ai: true, color: "original", threshold: null, padding: 10, minSpeck: null };
+  const opts = { inputs: [], out: "output", ...DEFAULTS };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => {
@@ -42,9 +71,10 @@ function parseArgs(argv) {
     if (a === "-o" || a === "--out") opts.out = next();
     else if (a === "--no-ai") opts.ai = false;
     else if (a === "--color") opts.color = next();
-    else if (a === "--threshold") opts.threshold = Number(next());
-    else if (a === "--padding") opts.padding = Number(next());
-    else if (a === "--min-speck") opts.minSpeck = Number(next());
+    else if (a === "--threshold") opts.threshold = next();
+    else if (a === "--padding") opts.padding = next();
+    else if (a === "--min-speck") opts.minSpeck = next();
+    else if (a === "--max-pages") opts.maxPages = next();
     else if (a === "-h" || a === "--help") opts.help = true;
     else if (a.startsWith("-")) throw new Error(`Unknown option ${a}`);
     else opts.inputs.push(a);
@@ -54,19 +84,24 @@ function parseArgs(argv) {
 
 // -------------------------------------------------------------- input ----
 
-// Returns [{ label, buffer }] — one entry per image or PDF page.
-async function loadPages(data, filename) {
+// Yields { label, buffer } — one entry per image or PDF page. PDF pages are
+// rendered one at a time, so a long PDF never sits in memory all at once.
+async function* loadPages(data, filename, maxPages) {
   const base = path.basename(filename, path.extname(filename)).replace(/[^\p{L}\p{N}_.-]+/gu, "_") || "image";
   const isPdf = path.extname(filename).toLowerCase() === ".pdf" || data.subarray(0, 5).toString() === "%PDF-";
-  if (isPdf) {
-    const { pdf } = await import("pdf-to-img");
-    const doc = await pdf(data, { scale: 3 }); // ~216 dpi, enough for clean ink edges
-    const pages = [];
-    let n = 1;
-    for await (const page of doc) pages.push({ label: `${base}_p${n++}`, buffer: page });
-    return pages;
+  if (!isPdf) {
+    yield { label: base, buffer: data };
+    return;
   }
-  return [{ label: base, buffer: data }];
+  const { pdf } = await import("pdf-to-img");
+  const doc = await pdf(data, { scale: 3 }); // ~216 dpi, enough for clean ink edges
+  try {
+    // Each page can mean one Claude call, so cap the count before rendering anything.
+    if (doc.length > maxPages) throw inputError(`PDF has ${doc.length} pages; the limit is ${maxPages}. Split it, or use --max-pages on the command line.`);
+    for (let n = 1; n <= doc.length; n++) yield { label: `${base}_p${n}`, buffer: await doc.getPage(n) };
+  } finally {
+    await doc.destroy();
+  }
 }
 
 // ------------------------------------------------------ AI detection ----
@@ -248,7 +283,7 @@ function removeSpecks(alpha, w, h, minArea) {
 
 function parseHex(hex) {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex);
-  if (!m) throw new Error(`--color must be "original" or a hex colour like #1a237e, got "${hex}"`);
+  if (!m) throw inputError(`color must be "original" or a hex colour like #1a237e, got "${hex}"`);
   const n = parseInt(m[1], 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
@@ -335,18 +370,15 @@ async function removeBackground(input, opts) {
 
 // ----------------------------------------------------------- pipeline ----
 
-export const DEFAULTS = { ai: true, color: "original", threshold: null, padding: 10, minSpeck: null };
-
-let aiDisabled = false; // set once we learn there are no credentials
-
 // Extract every signature from one file (image or PDF).
 // Returns [{ name, png }]. log(level, message) receives progress notes.
 export async function extractFromFile(data, filename, options = {}, log = () => {}) {
-  const opts = { ...DEFAULTS, ...options };
-  if (opts.color !== "original") parseHex(opts.color);
+  const opts = validateOptions({ ...DEFAULTS, ...options });
   const results = [];
+  // Checked per file, so signing in while the server runs takes effect on the next upload.
+  let aiDisabled = false;
 
-  for (const { label, buffer } of await loadPages(data, filename)) {
+  for await (const { label, buffer } of loadPages(data, filename, opts.maxPages)) {
     const meta = await sharp(buffer).metadata();
     let regions = null;
 
@@ -355,8 +387,8 @@ export async function extractFromFile(data, filename, options = {}, log = () => 
         regions = await detectSignatures(buffer, meta.width, meta.height);
         log("info", `${label}: Claude found ${regions.length} signature(s)`);
       } catch (err) {
-        if (err instanceof Anthropic.AuthenticationError || /credential|api key|apiKey|auth/i.test(err.message)) {
-          log("warn", "No Claude credentials found (run `ant auth login` or set ANTHROPIC_API_KEY). Continuing without AI detection.");
+        if (err instanceof Anthropic.AuthenticationError || err instanceof Anthropic.CredentialsError) {
+          log("warn", "No working Claude credentials (run `ant auth login` or set ANTHROPIC_API_KEY). Continuing without AI detection.");
           aiDisabled = true;
         } else {
           log("warn", `${label}: AI detection failed (${err.message}); using whole image.`);
@@ -384,17 +416,28 @@ export async function extractFromFile(data, filename, options = {}, log = () => 
 
 // --------------------------------------------------------------- main ----
 
+// Adds _2, _3, ... when two inputs in one run would produce the same file name
+// (a/scan.png and b/scan.png, or scan.png and scan.jpg). Case-insensitive, as on Windows.
+function uniqueName(name, used) {
+  const ext = path.extname(name), stem = name.slice(0, name.length - ext.length);
+  let candidate = name;
+  for (let k = 2; used.has(candidate.toLowerCase()); k++) candidate = `${stem}_${k}${ext}`;
+  used.add(candidate.toLowerCase());
+  return candidate;
+}
+
 async function main() {
-  const opts = parseArgs(process.argv.slice(2));
-  if (opts.help || !opts.inputs.length) {
-    console.log("Usage: node extract.js <image-or-pdf...> [-o outdir] [--no-ai] [--color original|#hex] [--threshold n] [--padding px] [--min-speck px]");
+  const args = parseArgs(process.argv.slice(2));
+  if (args.help || !args.inputs.length) {
+    console.log("Usage: node extract.js <image-or-pdf...> [-o outdir] [--no-ai] [--color original|#hex] [--threshold 0-255] [--padding 0-200] [--min-speck px] [--max-pages n]");
     console.log("   or: node server.js   (drag-and-drop web UI)");
-    process.exit(opts.help ? 0 : 1);
+    process.exit(args.help ? 0 : 1);
   }
-  if (opts.color !== "original") parseHex(opts.color);
+  const opts = { ...validateOptions(args), inputs: args.inputs, out: args.out };
   await fs.mkdir(opts.out, { recursive: true });
 
   const log = (level, msg) => (level === "warn" ? console.warn("! " + msg) : console.log("• " + msg));
+  const used = new Set();
   let saved = 0;
   for (const file of opts.inputs) {
     let results;
@@ -405,7 +448,7 @@ async function main() {
       continue;
     }
     for (const { name, png } of results) {
-      const dest = path.join(opts.out, name);
+      const dest = path.join(opts.out, uniqueName(name, used));
       await fs.writeFile(dest, png);
       console.log(`✓ ${dest}`);
       saved++;

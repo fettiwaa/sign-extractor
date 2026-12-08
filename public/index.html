@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="api-token" content="__API_TOKEN__">
 <title>Signature Extractor</title>
 <style>
   :root {
@@ -169,7 +170,10 @@ async function processFile(entry) {
   try {
     const res = await fetch("/api/extract?" + currentOptions(), {
       method: "POST",
-      headers: { "X-Filename": encodeURIComponent(entry.file.name) },
+      headers: {
+        "X-Filename": encodeURIComponent(entry.file.name),
+        "X-Token": document.querySelector('meta[name="api-token"]').content,
+      },
       body: entry.file,
     });
     const data = await res.json().catch(() => ({ error: `Server error (${res.status})` }));

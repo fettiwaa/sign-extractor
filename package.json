@@ -9,8 +9,8 @@
     "extract": "node extract.js"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "latest",
-    "pdf-to-img": "latest",
-    "sharp": "latest"
+    "@anthropic-ai/sdk": "^1.18.0",
+    "pdf-to-img": "^7.0.2",
+    "sharp": "^0.35.6"
   }
 }
